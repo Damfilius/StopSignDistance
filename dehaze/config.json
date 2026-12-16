@@ -1,0 +1,11 @@
+{
+  "architecture": "MicroDehazeNet",
+  "base_channels": 24,
+  "num_blocks": 2,
+  "params": 996023,
+  "best_psnr": 26.780352851951935,
+  "best_ssim": 0.9563134777617742,
+  "best_epoch": 450,
+  "training_dataset": "Haze4K",
+  "training_epochs": 500
+}
