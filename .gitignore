@@ -1,2 +1,9 @@
 venv
 test.mp4
+.git
+videos
+.vscode
+build
+*__pycache__*
+sfm/templeRing
+detector/data/input
