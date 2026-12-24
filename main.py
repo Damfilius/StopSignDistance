@@ -1,9 +1,9 @@
-import numpy as np
-import cv2 as cv
-import matplotlib.pyplot as plt
-from monovideoodometery import MonoVideoOdometery
 import os
 import argparse
+import cv2 as cv
+import numpy as np
+import matplotlib.pyplot as plt
+from monovideoodometery import MonoVideoOdometery
 from detector.process_image import StopSignDetector
 
 
@@ -96,28 +96,7 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
     return pairwise_distances
 
 
-def main():
-    # Argument parser
-    parser = argparse.ArgumentParser(
-        description="Process paths for image and pose data."
-    )
-    parser.add_argument(
-        "--img-path",
-        dest="img_path",
-        type=str,
-        default="./images",
-        help="Path to the image directory",
-    )
-    parser.add_argument("--fc", type=float, nargs=2)
-    parser.add_argument("--pp", type=float, nargs=2)
-    parser.add_argument("--dt", type=float, nargs=4)
-    args = parser.parse_args()
-
-    # Warning message if the default paths are used
-    if args.img_path == "./images":
-        print(
-            "Warning: Using default path './images'. Specify --img_path to use custom path."
-        )
+def main(args):
 
     img_path = args.img_path
 
@@ -170,6 +149,7 @@ def main():
 
         # if its the first detection or number of frames without detections exceed a threshold, count a new stop sign
         stop_signs = detector(frame)
+        breakpoint()
         if len(stop_signs != 0):
             if stop_sign_count == -1 or undetected > FRAME_THRESHOLD:
                 stop_sign_count += 1
@@ -198,4 +178,27 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Argument parser
+    parser = argparse.ArgumentParser(
+        description="Process paths for image and pose data."
+    )
+    parser.add_argument(
+        "--img-path",
+        dest="img_path",
+        type=str,
+        default="./images",
+        help="Path to the image directory",
+    )
+    parser.add_argument("--fc", type=float, nargs=2)
+    parser.add_argument("--pp", type=float, nargs=2)
+    parser.add_argument("--dt", type=float, nargs=4)
+    args = parser.parse_args()
+
+    # Warning message if the default paths are used
+    if args.img_path == "./images":
+        print(
+            "Warning: Using default path './images'. Specify --img_path to use custom path."
+        )
+
+    # run odometry and calculate distances between stop signs
+    main(args)

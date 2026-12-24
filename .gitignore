@@ -7,12 +7,12 @@ build
 *__pycache__*
 sfm/templeRing
 detector/data/input
-images/preprocessed
-images/equalized
-images/dehazed
+images/*
+!images/images_30fps
 resources
 odometry/images/*
 odometry/videos
 odometry/README.md
 odometry/requirements.txt
+archive
 
