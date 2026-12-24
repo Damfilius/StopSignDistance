@@ -120,7 +120,7 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
         )
 
         ss_locations.append(ss1)
-        if i == (len(stop_signs) - 1):
+        if i == (len(stop_signs) - 2):
             ss_locations.append(ss2)
 
         ss_distance = np.linalg.norm(ss2 - ss1)
@@ -268,6 +268,7 @@ def main(args):
         [draw_x, draw_y, draw_z] = ss
         traj = cv.circle(traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4)
 
+    cv.imshow("trajectory", traj)
     cv.waitKey(0)
     cv.imwrite("./images/trajectory.png", traj)
     cv.destroyAllWindows()
