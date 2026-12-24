@@ -11,3 +11,8 @@ images/preprocessed
 images/equalized
 images/dehazed
 resources
+odometry/images/*
+odometry/videos
+odometry/README.md
+odometry/requirements.txt
+
