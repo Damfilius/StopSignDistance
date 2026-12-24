@@ -92,13 +92,16 @@ class MonoVideoOdometery(object):
         detection is triggered. 
         '''
 
+        old_frame = cv2.cvtColor(self.old_frame, cv2.COLOR_BGR2GRAY)
+        current_frame = cv2.cvtColor(self.current_frame, cv2.COLOR_BGR2GRAY)
+
         if self.n_features < 2000:
-            self.p0 = self.detect(self.old_frame)
+            self.p0 = self.detect(old_frame)
 
 
         # Calculate optical flow between frames, st holds status
         # of points from frame to frame
-        self.p1, st, err = cv2.calcOpticalFlowPyrLK(self.old_frame, self.current_frame, self.p0, None, **self.lk_params)
+        self.p1, st, err = cv2.calcOpticalFlowPyrLK(old_frame, current_frame, self.p0, None, **self.lk_params)
         
 
         # Save the good points from the optical flow
@@ -143,14 +146,14 @@ class MonoVideoOdometery(object):
         if self.id < 2:
             oldname = str().zfill(4) + ".jpeg"
             currname = str(1).zfill(4) + ".jpeg"
-            self.old_frame = cv2.imread(os.path.join(self.file_path, oldname), 0)
-            self.current_frame = cv2.imread(os.path.join(self.file_path, currname), 0)
+            self.old_frame = cv2.imread(os.path.join(self.file_path, oldname))
+            self.current_frame = cv2.imread(os.path.join(self.file_path, currname))
             self.visual_odometery()
             self.id = 2
         else:
             self.old_frame = self.current_frame
             currname = str(self.id).zfill(4) + ".jpeg"
-            self.current_frame = cv2.imread(os.path.join(self.file_path, currname), 0)
+            self.current_frame = cv2.imread(os.path.join(self.file_path, currname))
             self.visual_odometery()
             self.id += 1
 

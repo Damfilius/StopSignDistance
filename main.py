@@ -2,6 +2,7 @@ import os
 import argparse
 import cv2 as cv
 import numpy as np
+from ultralytics import YOLO
 import matplotlib.pyplot as plt
 from monovideoodometery import MonoVideoOdometery
 from detector.process_image import StopSignDetector
@@ -19,15 +20,42 @@ def calculate_closest_points(src1, dir1, src2, dir2, baseline):
     return src1 + coeff1 * dir1, src2 + coeff2 * dir2
 
 
+def invert_homogeneous_K(K_hom):
+    """
+    Inverts a camera intrinsic matrix
+    """
+    
+    fx, s, cx = K_hom[0, 0], K_hom[0, 1], K_hom[0, 2]
+    fy, cy = K_hom[1, 1], K_hom[1, 2]
+    
+    K_inv = np.eye(4, dtype=K_hom.dtype)
+    K_inv[0, 0] = 1.0 / fx
+    K_inv[0, 1] = -s / (fx * fy)
+    K_inv[0, 2] = (s * cy - cx * fy) / (fx * fy)
+    K_inv[1, 1] = 1.0 / fy
+    K_inv[1, 2] = -cy / fy
+    
+    return K_inv
+
+
 def calculate_ss_coord(pose1, pose2, coord1, coord2, intrinsics):
     """
     Calculate depth of a 3D point based on ray internsection
     """
 
-    # calculating the baseline and ray directions
+    # calculating the intrinsic inverse
+    intrinsics = np.vstack((intrinsics, np.array([0, 0, 0])))
+    intrinsics = np.column_stack((intrinsics, np.array([0, 0, 0, 1])))
     inv_intrinsics = cv.invert(intrinsics)
+    inv_intrinsics = np.delete(inv_intrinsics[1], -1, axis=1)
+
+    # getting the ray directions
+    coord1, coord2 = np.array([coord1[0], coord1[1], 1]), np.array([coord2[0], coord2[1], 1])
     ray1, ray2 = inv_intrinsics @ coord1, inv_intrinsics @ coord2
-    baseline = pose2 - pose1
+    ray1, ray2 = np.delete(ray1, -1, axis=0), np.delete(ray2, -1, axis=0)
+
+    # calculating the baeline
+    baseline = np.subtract(pose2, pose1)
 
     # calculating the closest point
     closest1, closest2 = calculate_closest_points(pose1, ray1, pose2, ray2, baseline)
@@ -43,7 +71,7 @@ def choose_camera_poses(stop_sign: list[tuple], distance_threshold: float):
     pose2_idx = len(stop_sign) - 1
     for i in range(1, len(stop_sign)):
         pose = stop_sign[i][0]
-        distance = np.linalg.norm(pose - pose1)
+        distance = np.linalg.norm(np.subtract(pose,pose1))
         if distance >= distance_threshold:
             pose2_idx = i
             break
@@ -52,8 +80,8 @@ def choose_camera_poses(stop_sign: list[tuple], distance_threshold: float):
 
 
 def get_bbox_centre(xyxy_bbox):
-    [x1,y1,x2,y2] = xyxy_bbox
-    return [x1 + x2] / 2, [y1 + y2] / 2
+    [x1, y1, x2, y2] = xyxy_bbox
+    return ((x1 + x2) / 2, (y1 + y2) / 2)
 
 
 def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
@@ -67,6 +95,7 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
         return 0
 
     # calculate pairwise distances
+    ss_locations = []
     pairwise_distances = []
     for i in range(len(stop_signs) - 1):
         stop_sign_a = stop_signs[i]
@@ -77,10 +106,10 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
         pose_b_1, pose_b_2 = choose_camera_poses(stop_sign_b, 100000)
 
         # get bbox centres
-        centre_a_1 = get_bbox_centre(pose_a_1[0])
-        centre_a_2 = get_bbox_centre(pose_a_2[0])
-        centre_b_1 = get_bbox_centre(pose_b_1[0])
-        centre_b_2 = get_bbox_centre(pose_b_2[0])
+        centre_a_1 = get_bbox_centre(pose_a_1[1][0])
+        centre_a_2 = get_bbox_centre(pose_a_2[1][0])
+        centre_b_1 = get_bbox_centre(pose_b_1[1][0])
+        centre_b_2 = get_bbox_centre(pose_b_2[1][0])
 
         # calculate the distances between first camera poses and their stop signs
         ss1 = calculate_ss_coord(
@@ -90,10 +119,41 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
             pose_b_1[0], pose_b_2[0], centre_b_1, centre_b_2, intrinsics
         )
 
+        ss_locations.append(ss1)
+        if i == (len(stop_signs) - 1):
+            ss_locations.append(ss2)
+
         ss_distance = np.linalg.norm(ss2 - ss1)
         pairwise_distances.append(ss_distance)
 
-    return pairwise_distances
+    return ss_locations, pairwise_distances
+
+
+def display_bboxes(img, stop_signs):
+    """
+    Display stop sign bounding boxes
+    """
+
+    for stop_sign in stop_signs:
+        for bbox in stop_sign.boxes.xyxy:
+            [x1, y1, x2, y2] = bbox
+            img = cv.rectangle(
+                img, (int(x1), int(y1)), (int(x2), int(y2)), (0, 0, 255), 3
+            )
+
+    return img
+
+
+def get_bboxes(detections):
+    """
+    Get just bounding boxes from YOLO prediction
+    """
+
+    bboxes = []
+    for detection in detections:
+        bboxes.append(detection.boxes.xyxy.cpu().squeeze().numpy())
+
+    return bboxes
 
 
 def main(args):
@@ -102,9 +162,7 @@ def main(args):
 
     focal = (args.fc[0], args.fc[1])
     pp = (args.pp[0], args.pp[1])
-    camera_matrix = np.array([[focal[0], 0,        pp[0]],
-                              [0,        focal[1], pp[1]],
-                              [0,        0,        1]])
+    camera_matrix = np.array([[focal[0], 0, pp[0]], [0, focal[1], pp[1]], [0, 0, 1]])
     R_total = np.zeros((3, 3))
     t_total = np.empty(shape=(3, 1))
 
@@ -122,15 +180,42 @@ def main(args):
 
     flag = False
 
-    detector = StopSignDetector()
+    # detector = StopSignDetector()
+    detector = YOLO("yolo26s.pt")
+    # detections = model.predict("images/preprocessed/0302.jpeg", classes=[11], conf=0.25)
+    # test_img = cv.imread("images/preprocessed/0302.jpeg")
+    # test_img = display_bboxes(test_img, detections)
+    # cv.imshow("test img", test_img)
+    # cv.waitKey(0)
     stop_sign_poses = []
-    stop_sign_count = -1
-    FRAME_THRESHOLD = 20  # number of undetected frames that need to pass to consider a detection as a new stop sign
+    stop_sign_count = 0
+    FRAME_THRESHOLD = 10  # number of undetected frames that need to pass to consider a detection as a new stop sign
     undetected = 0  # number of consecutive frames where 0 stop signs were detected
+
+    # test last function
+    # stop_sign_poses = [
+    #     [
+    #         ([39.419, -0.92827, 22.755], [[1855, 471.7, 1918.8, 550.51]]),
+    #         ([40.105, -0.92687, 23.483], [[1813.5, 470.92, 1896.1, 548.89]]),
+    #         ([39.479, -0.93832, 22.703], [[1776.6, 467.75, 1859.7, 547.37]]),
+    #     ],
+    #     [
+    #         ([39.419, -0.92827, 22.755], [[1855, 471.7, 1918.8, 550.51]]),
+    #         ([40.105, -0.92687, 23.483], [[1813.5, 470.92, 1896.1, 548.89]]),
+    #         ([39.479, -0.93832, 22.703], [[1776.6, 467.75, 1859.7, 547.37]]),
+    #     ],
+    #     [
+    #         ([39.419, -0.92827, 22.755], [[1855, 471.7, 1918.8, 550.51]]),
+    #         ([40.105, -0.92687, 23.483], [[1813.5, 470.92, 1896.1, 548.89]]),
+    #         ([39.479, -0.93832, 22.703], [[1776.6, 467.75, 1859.7, 547.37]]),
+    #     ],
+    # ]
+    # ss_locations, distances = calculate_stop_sign_distance(
+    #     stop_sign_poses, camera_matrix
+    # )
 
     while vo.hasNextFrame():
         frame = vo.current_frame
-        cv.imshow("frame", frame)
         k = cv.waitKey(1)
         if k == 27:  # Escape key to stop
             break
@@ -147,33 +232,44 @@ def main(args):
         # get the camera pose
         mono_coord = vo.get_mono_coordinates()
 
+        traj_color = [0, 255, 0]
+
         # if its the first detection or number of frames without detections exceed a threshold, count a new stop sign
-        stop_signs = detector(frame)
-        breakpoint()
-        if len(stop_signs != 0):
-            if stop_sign_count == -1 or undetected > FRAME_THRESHOLD:
+        stop_signs = detector.predict(frame, classes=[11], conf=0.25)
+        if len(stop_signs[0].boxes.xyxy) > 0:
+            frame = display_bboxes(frame, stop_signs)
+            if stop_sign_count == 0 or undetected > FRAME_THRESHOLD:
                 stop_sign_count += 1
                 undetected = 0
-                stop_sign_poses[stop_sign_count] = []
-            stop_sign_poses[stop_sign_count].append((mono_coord, stop_signs))
+                stop_sign_poses.append([])
+            bboxes = get_bboxes(stop_signs)
+            stop_sign_poses[stop_sign_count - 1].append((mono_coord, bboxes))
+            traj_color = [0, 0, 255]
         else:
             undetected += 1
+
+        # display the image
+        cv.imshow("frame", frame)
 
         # print(vo.get_mono_coordinates())
         print("x: {}, y: {}, z: {}".format(*[str(pt) for pt in mono_coord]))
         draw_x, draw_y, draw_z = [int(round(x)) for x in mono_coord]
-        traj = cv.circle(traj, (draw_x + 400, draw_z + 100), 1, list((0, 255, 0)), 4)
+        traj = cv.circle(traj, (draw_x + 400, draw_z + 100), 1, traj_color, 4)
 
         cv.imshow("trajectory", traj)
 
-    print(f"FOUND {len[stop_signs]} STOP SIGNS")
-    distances = calculate_stop_sign_distance(stop_signs, camera_matrix)
+    print(f"FOUND TOTAL OF {stop_sign_count} STOP SIGNS")
+    ss_locations, distances = calculate_stop_sign_distance(
+        stop_sign_poses, camera_matrix
+    )
+    print(f"LOCATIONS: {ss_locations}")
     print(f"DISTANCES: {distances}")
+    for ss in ss_locations:
+        [draw_x, draw_y, draw_z] = ss
+        traj = cv.circle(traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4)
 
+    cv.waitKey(0)
     cv.imwrite("./images/trajectory.png", traj)
-
-    # calculating the distance between the cameras
-
     cv.destroyAllWindows()
 
 

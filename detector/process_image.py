@@ -8,7 +8,7 @@ import numpy as np
 
 class StopSignDetector:
     def __init__(self):
-        self.detector = YOLO("./model/traffic_sign_detector.pt", task="detect")
+        self.detector = YOLO("detector/model/traffic_sign_detector.pt", task="detect")
 
     @staticmethod
     def get_stop_signs(detections):
@@ -16,8 +16,8 @@ class StopSignDetector:
         for detection in detections:
             detection = detection.cpu().numpy()
             class_ids = detection.boxes.cls
-            class_names = np.array([detection.name[id] for id in class_ids])
-            stop_inds = np.argwhere(class_names == "stop").flatten()
+            class_names = np.array([detection.names[id] for id in class_ids])
+            stop_inds = np.argwhere(class_names == "Stop").flatten()
             stop_boxes = detection.boxes.xyxy[stop_inds]
             stop_signs.append(stop_boxes)
             # stop_probs = detection.probs.numpy()[stop_inds]
@@ -32,16 +32,12 @@ class StopSignDetector:
         detections = self.detector.predict(img)
         return self.get_stop_signs(detections); 
 
-    def plot(self, img_path: Path):
-        image = cv2.imread(img_path)
-        detections = self.detector.predict(image)
+    def plot(self, detections):
         for detection in detections:
             detection.plot()
         return
 
-    def visualize_out(self, img_path: Path):
-        image = cv2.imread(img_path)
-        detections = self.detector.predict(image)
+    def visualize_out(self, image, detections):
         for detection in detections:
             # Get class indices and class names
             class_ids = detection.boxes.cls  # cls stores the class IDs
@@ -76,5 +72,5 @@ class StopSignDetector:
                 cv2.imshow("Detected", image)
 
                 # Break on 'q' key
-                if cv2.waitKey(10000) & 0xFF == ord("q"):
+                if cv2.waitKey(0):
                     break
