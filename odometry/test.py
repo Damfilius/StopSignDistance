@@ -1,0 +1,201 @@
+import numpy as np
+import cv2 as cv
+import matplotlib.pyplot as plt
+from monovideoodometery import MonoVideoOdometery
+import os
+import argparse
+from detector.process_image import StopSignDetector
+
+
+def calculate_closest_points(src1, dir1, src2, dir2, baseline):
+    """
+    Calculating closest points on the 2 rays
+    """
+
+    coeff1 = -(dir1 @ dir2) * (dir2 @ baseline) + (dir1 @ baseline) * (dir2 @ dir2)
+    coeff2 = (dir1 @ dir2) * (dir1 @ baseline) - (dir2 @ baseline) * (dir1 @ dir1)
+    denom = (dir1 @ dir1) * (dir2 @ dir2) - (dir1 @ dir2) * (dir1 @ dir2)
+    coeff1, coeff2 = coeff1 / denom, coeff2 / denom
+    return src1 + coeff1 * dir1, src2 + coeff2 * dir2
+
+
+def calculate_ss_coord(pose1, pose2, coord1, coord2, intrinsics):
+    """
+    Calculate depth of a 3D point based on ray internsection
+    """
+
+    # calculating the baseline and ray directions
+    inv_intrinsics = cv.invert(intrinsics)
+    ray1, ray2 = inv_intrinsics @ coord1, inv_intrinsics @ coord2
+    baseline = pose2 - pose1
+
+    # calculating the closest point
+    closest1, closest2 = calculate_closest_points(pose1, ray1, pose2, ray2, baseline)
+    return (closest1 + closest2) / 2
+
+
+def choose_camera_poses(stop_sign: list[tuple], distance_threshold: float):
+    """
+    Choose 2 camera poses from the list of camera poses from which we can determine the depth
+    """
+
+    pose1 = stop_sign[0][0]
+    pose2_idx = len(stop_sign) - 1
+    for i in range(1, len(stop_sign)):
+        pose = stop_sign[i][0]
+        distance = np.linalg.norm(pose - pose1)
+        if distance >= distance_threshold:
+            pose2_idx = i
+            break
+
+    return stop_sign[0], stop_sign[pose2_idx]
+
+
+def get_bbox_centre(xyxy_bbox):
+    [x1,y1,x2,y2] = xyxy_bbox
+    return [x1 + x2] / 2, [y1 + y2] / 2
+
+
+def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
+    """
+    Calculate the stop sign distance
+    stop_signs - camera poses and associated stop sign coordinates for each stop sign
+    """
+
+    if len(stop_signs) <= 1:
+        print("No stop signs or only 1 stop sign found in the video")
+        return 0
+
+    # calculate pairwise distances
+    pairwise_distances = []
+    for i in range(len(stop_signs) - 1):
+        stop_sign_a = stop_signs[i]
+        stop_sign_b = stop_signs[i + 1]
+
+        # choose "representative" camera poses for each stop sign
+        pose_a_1, pose_a_2 = choose_camera_poses(stop_sign_a, 100000)
+        pose_b_1, pose_b_2 = choose_camera_poses(stop_sign_b, 100000)
+
+        # get bbox centres
+        centre_a_1 = get_bbox_centre(pose_a_1[0])
+        centre_a_2 = get_bbox_centre(pose_a_2[0])
+        centre_b_1 = get_bbox_centre(pose_b_1[0])
+        centre_b_2 = get_bbox_centre(pose_b_2[0])
+
+        # calculate the distances between first camera poses and their stop signs
+        ss1 = calculate_ss_coord(
+            pose_a_1[0], pose_a_2[0], centre_a_1, centre_a_2, intrinsics
+        )
+        ss2 = calculate_ss_coord(
+            pose_b_1[0], pose_b_2[0], centre_b_1, centre_b_2, intrinsics
+        )
+
+        ss_distance = np.linalg.norm(ss2 - ss1)
+        pairwise_distances.append(ss_distance)
+
+    return pairwise_distances
+
+
+def main():
+    # Argument parser
+    parser = argparse.ArgumentParser(
+        description="Process paths for image and pose data."
+    )
+    parser.add_argument(
+        "--img-path",
+        dest="img_path",
+        type=str,
+        default="./images",
+        help="Path to the image directory",
+    )
+    parser.add_argument("--fc", type=float, nargs=2)
+    parser.add_argument("--pp", type=float, nargs=2)
+    parser.add_argument("--dt", type=float, nargs=4)
+    args = parser.parse_args()
+
+    # Warning message if the default paths are used
+    if args.img_path == "./images":
+        print(
+            "Warning: Using default path './images'. Specify --img_path to use custom path."
+        )
+
+    img_path = args.img_path
+
+    focal = (args.fc[0], args.fc[1])
+    pp = (args.pp[0], args.pp[1])
+    camera_matrix = np.array([[focal[0], 0,        pp[0]],
+                              [0,        focal[1], pp[1]],
+                              [0,        0,        1]])
+    R_total = np.zeros((3, 3))
+    t_total = np.empty(shape=(3, 1))
+
+    # Parameters for lucas kanade optical flow
+    lk_params = dict(
+        winSize=(21, 21),
+        criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 30, 0.01),
+    )
+
+    # Create some random colors
+    color = np.random.randint(0, 255, (5000, 3))
+
+    vo = MonoVideoOdometery(img_path, focal, pp, lk_params)
+    traj = np.zeros(shape=(600, 800, 3))
+
+    flag = False
+
+    detector = StopSignDetector()
+    stop_sign_poses = []
+    stop_sign_count = -1
+    FRAME_THRESHOLD = 20  # number of undetected frames that need to pass to consider a detection as a new stop sign
+    undetected = 0  # number of consecutive frames where 0 stop signs were detected
+
+    while vo.hasNextFrame():
+        frame = vo.current_frame
+        cv.imshow("frame", frame)
+        k = cv.waitKey(1)
+        if k == 27:  # Escape key to stop
+            break
+
+        if k == 121:  # 'y' key to toggle flow lines
+            flag = not flag
+            toggle_out = lambda flag: "On" if flag else "Off"
+            print("Flow lines turned ", toggle_out(flag))
+            mask = np.zeros_like(vo.old_frame)
+            mask = np.zeros_like(vo.current_frame)
+
+        vo.process_frame()
+
+        # get the camera pose
+        mono_coord = vo.get_mono_coordinates()
+
+        # if its the first detection or number of frames without detections exceed a threshold, count a new stop sign
+        stop_signs = detector(frame)
+        if len(stop_signs != 0):
+            if stop_sign_count == -1 or undetected > FRAME_THRESHOLD:
+                stop_sign_count += 1
+                undetected = 0
+                stop_sign_poses[stop_sign_count] = []
+            stop_sign_poses[stop_sign_count].append((mono_coord, stop_signs))
+        else:
+            undetected += 1
+
+        # print(vo.get_mono_coordinates())
+        print("x: {}, y: {}, z: {}".format(*[str(pt) for pt in mono_coord]))
+        draw_x, draw_y, draw_z = [int(round(x)) for x in mono_coord]
+        traj = cv.circle(traj, (draw_x + 400, draw_z + 100), 1, list((0, 255, 0)), 4)
+
+        cv.imshow("trajectory", traj)
+
+    print(f"FOUND {len[stop_signs]} STOP SIGNS")
+    distances = calculate_stop_sign_distance(stop_signs, camera_matrix)
+    print(f"DISTANCES: {distances}")
+
+    cv.imwrite("./images/trajectory.png", traj)
+
+    # calculating the distance between the cameras
+
+    cv.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

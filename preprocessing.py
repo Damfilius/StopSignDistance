@@ -30,7 +30,7 @@ def equalize_image(img):
     return img
 
 
-def main(images_dir: Path, outdir: Path, intrinsics, dist, shape):
+def preprocess(images_dir: Path, outdir: Path, intrinsics, dist, shape):
     # storing the matrices in the right format
     fx, fy, cx, cy = intrinsics
     intrinsics = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
@@ -46,19 +46,25 @@ def main(images_dir: Path, outdir: Path, intrinsics, dist, shape):
         intrinsics, dist, (w, h), 1, (w, h)
     )
 
-    image_paths = glob.glob(f"{images_dir}/*.jpeg")
+    outpaths = []
+    image_paths = np.sort(np.array(glob.glob(f"{images_dir}/*.jpeg")))
     bar = enumerate(tqdm(image_paths))
+    counter = 0
     for i, filepath in bar:
+        if i % 2 != 0:
+            continue
         img = cv2.imread(filepath)
         img = undistort_image(img, intrinsics, new_intrinsics[0], dist)
         img = equalize_image(img)
-        filename = filepath.split("/")[-1]
+        filename = str(counter).zfill(4) + ".jpeg"
         outpath = os.path.join(outdir, filename)
+        outpaths.append(outpath)
         cv2.imwrite(outpath, img)
+        counter += 1
     else:
         print(f"New intrinsic matrix: {new_intrinsics}")
 
-    return
+    return new_intrinsics, outpaths
 
 
 if __name__ == "__main__":
@@ -90,4 +96,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    main(args.indir, args.outdir, args.intrinsics, args.dist, args.shape)
+    preprocess(args.indir, args.outdir, args.intrinsics, args.dist, args.shape)

@@ -10,7 +10,8 @@ class StopSignDetector:
     def __init__(self):
         self.detector = YOLO("./model/traffic_sign_detector.pt", task="detect")
 
-    def get_stop_signs(self, detections):
+    @staticmethod
+    def get_stop_signs(detections):
         stop_signs = []
         for detection in detections:
             detection = detection.cpu().numpy()
@@ -24,13 +25,12 @@ class StopSignDetector:
 
         return stop_signs
 
-    def __call__(self, img_path: Path):
+    def __call__(self, img) -> list:
         """
         Returns stop-signs bounding boxes in xyxy format
         """
-        image = cv2.imread(img_path)
-        detections = self.detector.predict(image)
-        return self.get_stop_signs(detections)
+        detections = self.detector.predict(img)
+        return self.get_stop_signs(detections); 
 
     def plot(self, img_path: Path):
         image = cv2.imread(img_path)
@@ -62,15 +62,15 @@ class StopSignDetector:
                 ]  # detection.names holds the class names
 
                 # Display the class name on the image
-                cv2.putText(
-                    image,
-                    class_name,
-                    (x1, y1 - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.9,
-                    (0, 255, 0),
-                    2,
-                )
+                #   cv2.putText(
+                #       image,
+                #       class_name,
+                #       (x1, y1 - 10),
+                #       cv2.FONT_HERSHEY_SIMPLEX,
+                #       0.9,
+                #       (0, 255, 0),
+                #       2,
+                #   )
 
                 # Show the image with detection
                 cv2.imshow("Detected", image)
