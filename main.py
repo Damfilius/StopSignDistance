@@ -24,17 +24,17 @@ def invert_homogeneous_K(K_hom):
     """
     Inverts a camera intrinsic matrix
     """
-    
+
     fx, s, cx = K_hom[0, 0], K_hom[0, 1], K_hom[0, 2]
     fy, cy = K_hom[1, 1], K_hom[1, 2]
-    
+
     K_inv = np.eye(4, dtype=K_hom.dtype)
     K_inv[0, 0] = 1.0 / fx
     K_inv[0, 1] = -s / (fx * fy)
     K_inv[0, 2] = (s * cy - cx * fy) / (fx * fy)
     K_inv[1, 1] = 1.0 / fy
     K_inv[1, 2] = -cy / fy
-    
+
     return K_inv
 
 
@@ -50,7 +50,9 @@ def calculate_ss_coord(pose1, pose2, coord1, coord2, intrinsics):
     inv_intrinsics = np.delete(inv_intrinsics[1], -1, axis=1)
 
     # getting the ray directions
-    coord1, coord2 = np.array([coord1[0], coord1[1], 1]), np.array([coord2[0], coord2[1], 1])
+    coord1, coord2 = np.array([coord1[0], coord1[1], 1]), np.array(
+        [coord2[0], coord2[1], 1]
+    )
     ray1, ray2 = inv_intrinsics @ coord1, inv_intrinsics @ coord2
     ray1, ray2 = np.delete(ray1, -1, axis=0), np.delete(ray2, -1, axis=0)
 
@@ -71,7 +73,7 @@ def choose_camera_poses(stop_sign: list[tuple], distance_threshold: float):
     pose2_idx = len(stop_sign) - 1
     for i in range(1, len(stop_sign)):
         pose = stop_sign[i][0]
-        distance = np.linalg.norm(np.subtract(pose,pose1))
+        distance = np.linalg.norm(np.subtract(pose, pose1))
         if distance >= distance_threshold:
             pose2_idx = i
             break
@@ -97,6 +99,7 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
     # calculate pairwise distances
     ss_locations = []
     pairwise_distances = []
+    poses = []
     for i in range(len(stop_signs) - 1):
         stop_sign_a = stop_signs[i]
         stop_sign_b = stop_signs[i + 1]
@@ -120,13 +123,15 @@ def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
         )
 
         ss_locations.append(ss1)
+        poses.append((pose_a_1, pose_a_2))
         if i == (len(stop_signs) - 2):
             ss_locations.append(ss2)
+            poses.append((pose_b_1, pose_b_2))
 
         ss_distance = np.linalg.norm(ss2 - ss1)
         pairwise_distances.append(ss_distance)
 
-    return ss_locations, pairwise_distances
+    return ss_locations, pairwise_distances, poses
 
 
 def display_bboxes(img, stop_signs):
@@ -154,6 +159,29 @@ def get_bboxes(detections):
         bboxes.append(detection.boxes.xyxy.cpu().squeeze().numpy())
 
     return bboxes
+
+
+def get_leftmost_coord(box):
+    [x1, y1, x2, y2] = box
+    return (x1, (y1 + y2) / 2)
+
+
+def get_rightmost_coord(box):
+    [x1, y1, x2, y2] = box
+    return (x2, (y1 + y2) / 2)
+
+
+def translate_distance(pose1, box1, pose2, box2, intrinsics, distance):
+    """
+    Translate from pixel distance to metres using the stop sign widh (80cm)
+    """
+
+    l1, l2 = get_leftmost_coord(box1), get_leftmost_coord(box2)
+    r1, r2 = get_rightmost_coord(box1), get_rightmost_coord(box2)
+    loc_left = calculate_ss_coord(pose1, pose2, l1, l2, intrinsics)
+    loc_right = calculate_ss_coord(pose1, pose2, r1, r2, intrinsics)
+    d = np.linalg.norm(np.subtract(loc_right, loc_left))
+    return (distance / d) * 0.8
 
 
 def main(args):
@@ -259,14 +287,30 @@ def main(args):
         cv.imshow("trajectory", traj)
 
     print(f"FOUND TOTAL OF {stop_sign_count} STOP SIGNS")
-    ss_locations, distances = calculate_stop_sign_distance(
+    ss_locations, distances, poses = calculate_stop_sign_distance(
         stop_sign_poses, camera_matrix
     )
     print(f"LOCATIONS: {ss_locations}")
     print(f"DISTANCES: {distances}")
+    metres = []
+    for i in range(len(distances)):
+        metres.append(
+            translate_distance(
+                poses[i][0][0],
+                poses[i][0][1][0],
+                poses[i][1][0],
+                poses[i][1][1][0],
+                camera_matrix,
+                distances[i],
+            )
+        )
+    print(f"DISTANCE IN METRES: {metres}")
+
     for ss in ss_locations:
         [draw_x, draw_y, draw_z] = ss
-        traj = cv.circle(traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4)
+        traj = cv.circle(
+            traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4
+        )
 
     cv.imshow("trajectory", traj)
     cv.waitKey(0)
