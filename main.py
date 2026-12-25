@@ -1,6 +1,7 @@
 import os
 import argparse
 import cv2 as cv
+import itertools
 import numpy as np
 from ultralytics import YOLO
 import matplotlib.pyplot as plt
@@ -18,24 +19,6 @@ def calculate_closest_points(src1, dir1, src2, dir2, baseline):
     denom = (dir1 @ dir1) * (dir2 @ dir2) - (dir1 @ dir2) * (dir1 @ dir2)
     coeff1, coeff2 = coeff1 / denom, coeff2 / denom
     return src1 + coeff1 * dir1, src2 + coeff2 * dir2
-
-
-def invert_homogeneous_K(K_hom):
-    """
-    Inverts a camera intrinsic matrix
-    """
-
-    fx, s, cx = K_hom[0, 0], K_hom[0, 1], K_hom[0, 2]
-    fy, cy = K_hom[1, 1], K_hom[1, 2]
-
-    K_inv = np.eye(4, dtype=K_hom.dtype)
-    K_inv[0, 0] = 1.0 / fx
-    K_inv[0, 1] = -s / (fx * fy)
-    K_inv[0, 2] = (s * cy - cx * fy) / (fx * fy)
-    K_inv[1, 1] = 1.0 / fy
-    K_inv[1, 2] = -cy / fy
-
-    return K_inv
 
 
 def calculate_ss_coord(pose1, pose2, coord1, coord2, intrinsics):
@@ -152,12 +135,12 @@ def calculate_ss_distances(locations: list[tuple]):
         print(f"Only {len(locations)} stop signs found.")
         return 0
 
-    # calculate pairwise distances
-    distances = []
-    for i in range(len(locations) - 1):
-        ss1, ss2 = locations[i][0], locations[i + 1][0]
-        ss_distance = np.linalg.norm(ss2 - ss1)
-        distances.append(ss_distance)
+    distances = {}
+    for i in range(len(locations)):
+        for j in range(i + 1, len(locations)):
+            ss1, ss2 = locations[i][0], locations[j][0]
+            ss_distance = np.linalg.norm(ss2 - ss1)
+            distances[(i,j)] = ss_distance
 
     return distances
 
@@ -216,7 +199,7 @@ def get_translation_factor(locations, intrinsics):
         d = np.linalg.norm(np.subtract(loc_right, loc_left))
         pixel_widths = np.append(pixel_widths, d)
 
-    return np.average(pixel_widths)
+    return (0.8 / np.average(pixel_widths))
 
 
 def get_metres(locations, distances, intrinsics):
@@ -224,10 +207,10 @@ def get_metres(locations, distances, intrinsics):
     Translate all distances to metres
     """
 
-    width = get_translation_factor(locations, intrinsics)
-    metres = []
-    for d in distances:
-        metres.append((d / width) * 0.8)
+    factor = get_translation_factor(locations, intrinsics)
+    metres = {}
+    for k in distances:
+        metres[k] = distances[k] * factor
 
     return metres
 
