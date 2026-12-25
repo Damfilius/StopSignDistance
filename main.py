@@ -78,80 +78,92 @@ def choose_camera_poses(stop_sign: list[tuple], distance_threshold: float):
             pose2_idx = i
             break
 
-    return stop_sign[0], stop_sign[pose2_idx]
+    return (stop_sign[0], stop_sign[pose2_idx])
 
 
 def get_bbox_centre(xyxy_bbox):
     [x1, y1, x2, y2] = xyxy_bbox
     return ((x1 + x2) / 2, (y1 + y2) / 2)
 
-
-def calculate_stop_sign_distance(stop_signs: list[list[tuple]], intrinsics):
+    
+def calculate_ss_locations(stop_signs: list[list[tuple]], intrinsics: np.ndarray):
     """
-    Calculate the stop sign distance
-    stop_signs - camera poses and associated stop sign coordinates for each stop sign
+    Calculate stop sign locations
     """
-
-    if len(stop_signs) <= 1:
-        print("No stop signs or only 1 stop sign found in the video")
-        return 0
-
-    # calculate pairwise distances
-    ss_locations = []
-    pairwise_distances = []
-    poses = []
+    
+    locations_cache = {}
     for i in range(len(stop_signs) - 1):
+
         stop_sign_a = stop_signs[i]
+        if i in locations_cache:
+            ss1 = locations_cache[i]
+        else:
+            # choose "representative" camera poses for stop sign
+            pose_a_1, pose_a_2 = choose_camera_poses(stop_sign_a, 100000)
+            centre_a_1 = get_bbox_centre(pose_a_1[1][0])
+            centre_a_2 = get_bbox_centre(pose_a_2[1][0])
+            ss1 = calculate_ss_coord(
+                pose_a_1[0], pose_a_2[0], centre_a_1, centre_a_2, intrinsics
+            )
+            locations_cache[i] = (ss1, pose_a_1, pose_a_2)
+
+        # calculate for the second stop sign 
         stop_sign_b = stop_signs[i + 1]
-
-        # choose "representative" camera poses for each stop sign
-        pose_a_1, pose_a_2 = choose_camera_poses(stop_sign_a, 100000)
         pose_b_1, pose_b_2 = choose_camera_poses(stop_sign_b, 100000)
-
-        # get bbox centres
-        centre_a_1 = get_bbox_centre(pose_a_1[1][0])
-        centre_a_2 = get_bbox_centre(pose_a_2[1][0])
         centre_b_1 = get_bbox_centre(pose_b_1[1][0])
         centre_b_2 = get_bbox_centre(pose_b_2[1][0])
-
-        # calculate the distances between first camera poses and their stop signs
-        ss1 = calculate_ss_coord(
-            pose_a_1[0], pose_a_2[0], centre_a_1, centre_a_2, intrinsics
-        )
         ss2 = calculate_ss_coord(
             pose_b_1[0], pose_b_2[0], centre_b_1, centre_b_2, intrinsics
         )
+        locations_cache[i + 1] = (ss2, pose_b_1, pose_b_2)
 
-        ss_locations.append(ss1)
-        poses.append((pose_a_1, pose_a_2))
-        if i == (len(stop_signs) - 2):
-            ss_locations.append(ss2)
-            poses.append((pose_b_1, pose_b_2))
+    # get your poses from the cache
+    assert len(locations_cache) == len(stop_signs)
+    return list(locations_cache.values())
 
+
+def calculate_ss_distances(locations: list[tuple]):
+    """
+    Calculate the stop sign distance
+    locations - array containing 3-tuples: stop sign location, camera pose 1, camera pose 2
+
+    Returns:
+        1) stop sign locations
+        2) distances between consecutive stop signs
+        3) camera poses selected for each stop sign
+    """
+
+    if len(locations) <= 1:
+        print(f"Only {len(locations)} stop signs found.")
+        return 0
+
+    # calculate pairwise distances
+    distances = []
+    for i in range(len(locations) - 1):
+        ss1, ss2 = locations[i][0], locations[i+1][0]
         ss_distance = np.linalg.norm(ss2 - ss1)
-        pairwise_distances.append(ss_distance)
+        distances.append(ss_distance)
+    
+    return distances
 
-    return ss_locations, pairwise_distances, poses
 
-
-def display_bboxes(img, stop_signs):
+def display_bboxes(img, bboxes):
     """
     Display stop sign bounding boxes
     """
 
-    for stop_sign in stop_signs:
-        for bbox in stop_sign.boxes.xyxy:
-            [x1, y1, x2, y2] = bbox
-            img = cv.rectangle(
-                img, (int(x1), int(y1)), (int(x2), int(y2)), (0, 0, 255), 3
-            )
+    for bbox in bboxes: 
+        [x1, y1, x2, y2] = bbox
+        img = cv.rectangle(
+            img, (int(x1), int(y1)), (int(x2), int(y2)), (0, 0, 255), 3
+        )
 
     return img
 
 
 def get_bboxes(detections):
     """
-    Get just bounding boxes from YOLO prediction
+    Get bounding boxes from YOLO prediction
     """
 
     bboxes = []
@@ -162,26 +174,44 @@ def get_bboxes(detections):
 
 
 def get_leftmost_coord(box):
-    [x1, y1, x2, y2] = box
+    [x1, y1, _, y2] = box
     return (x1, (y1 + y2) / 2)
 
 
 def get_rightmost_coord(box):
-    [x1, y1, x2, y2] = box
+    [_, y1, x2, y2] = box
     return (x2, (y1 + y2) / 2)
 
 
-def translate_distance(pose1, box1, pose2, box2, intrinsics, distance):
+def get_translation_factor(locations, intrinsics):
     """
-    Translate from pixel distance to metres using the stop sign widh (80cm)
+    Calculate the average width of the stop signs in the arbitrary 3D world
+    """
+    
+    pixel_widths = np.array([])
+    for location in locations:
+        _, (pose1, box1), (pose2, box2) = location
+        l1, l2 = get_leftmost_coord(box1[0]), get_leftmost_coord(box2[0])
+        r1, r2 = get_rightmost_coord(box1[0]), get_rightmost_coord(box2[0])
+        loc_left = calculate_ss_coord(pose1, pose2, l1, l2, intrinsics)
+        loc_right = calculate_ss_coord(pose1, pose2, r1, r2, intrinsics)
+        d = np.linalg.norm(np.subtract(loc_right, loc_left))
+        pixel_widths = np.append(pixel_widths, d)
+
+    return np.average(pixel_widths) 
+
+
+def get_metres(locations, distances, intrinsics):
+    """
+    Translate all distances to metres
     """
 
-    l1, l2 = get_leftmost_coord(box1), get_leftmost_coord(box2)
-    r1, r2 = get_rightmost_coord(box1), get_rightmost_coord(box2)
-    loc_left = calculate_ss_coord(pose1, pose2, l1, l2, intrinsics)
-    loc_right = calculate_ss_coord(pose1, pose2, r1, r2, intrinsics)
-    d = np.linalg.norm(np.subtract(loc_right, loc_left))
-    return (distance / d) * 0.8
+    width = get_translation_factor(locations, intrinsics)
+    metres = []
+    for d in distances:
+        metres.append((d / width) * 0.8)
+
+    return metres
 
 
 def main(args):
@@ -264,14 +294,14 @@ def main(args):
 
         # if its the first detection or number of frames without detections exceed a threshold, count a new stop sign
         stop_signs = detector.predict(frame, classes=[11], conf=0.25)
+        ss_bboxes = get_bboxes(stop_signs)
         if len(stop_signs[0].boxes.xyxy) > 0:
-            frame = display_bboxes(frame, stop_signs)
+            frame = display_bboxes(frame, ss_bboxes)
             if stop_sign_count == 0 or undetected > FRAME_THRESHOLD:
                 stop_sign_count += 1
                 undetected = 0
                 stop_sign_poses.append([])
-            bboxes = get_bboxes(stop_signs)
-            stop_sign_poses[stop_sign_count - 1].append((mono_coord, bboxes))
+            stop_sign_poses[stop_sign_count - 1].append((mono_coord, ss_bboxes))
             traj_color = [0, 0, 255]
         else:
             undetected += 1
@@ -285,35 +315,31 @@ def main(args):
         traj = cv.circle(traj, (draw_x + 400, draw_z + 100), 1, traj_color, 4)
 
         cv.imshow("trajectory", traj)
+    else:
+        print(f"FOUND TOTAL OF {stop_sign_count} STOP SIGNS")
 
-    print(f"FOUND TOTAL OF {stop_sign_count} STOP SIGNS")
-    ss_locations, distances, poses = calculate_stop_sign_distance(
-        stop_sign_poses, camera_matrix
-    )
-    print(f"LOCATIONS: {ss_locations}")
-    print(f"DISTANCES: {distances}")
-    metres = []
-    for i in range(len(distances)):
-        metres.append(
-            translate_distance(
-                poses[i][0][0],
-                poses[i][0][1][0],
-                poses[i][1][0],
-                poses[i][1][1][0],
-                camera_matrix,
-                distances[i],
+        # calculate stop sign positions, their distances and the selected poses
+        locations = calculate_ss_locations(stop_sign_poses, camera_matrix)
+        distances = calculate_ss_distances(locations)
+        print(f"LOCATIONS: {[location[0] for location in locations]}")
+        print(f"DISTANCES: {distances}")
+
+        # translate your distance to metres
+        metres = get_metres(locations, distances, camera_matrix)
+        print(f"DISTANCE IN METRES: {metres}")
+
+        # plot your stop sign positions
+        for ss in locations:
+            [draw_x, _, draw_z] = ss[0]
+            traj = cv.circle(
+                traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4
             )
-        )
-    print(f"DISTANCE IN METRES: {metres}")
 
-    for ss in ss_locations:
-        [draw_x, draw_y, draw_z] = ss
-        traj = cv.circle(
-            traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4
-        )
+        # display the final image
+        cv.imshow("trajectory", traj)
+        cv.waitKey(0)
 
-    cv.imshow("trajectory", traj)
-    cv.waitKey(0)
+    # window cleanup
     cv.imwrite("./images/trajectory.png", traj)
     cv.destroyAllWindows()
 
