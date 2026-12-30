@@ -222,19 +222,12 @@ def main(args):
     focal = (args.fc[0], args.fc[1])
     pp = (args.pp[0], args.pp[1])
     camera_matrix = np.array([[focal[0], 0, pp[0]], [0, focal[1], pp[1]], [0, 0, 1]])
-    R_total = np.zeros((3, 3))
-    t_total = np.empty(shape=(3, 1))
-
-    # Parameters for lucas kanade optical flow
-    lk_params = dict(
-        winSize=(21, 21),
-        criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 30, 0.01),
-    )
+    dt = args.dt
 
     # Create some random colors
     color = np.random.randint(0, 255, (5000, 3))
 
-    vo = MonoVideoOdometery(img_path, focal, pp, lk_params)
+    vo = MonoVideoOdometery(img_path, focal, pp, dt)
     traj = np.zeros(shape=(600, 800, 3))
 
     flag = False
@@ -248,7 +241,7 @@ def main(args):
     # cv.waitKey(0)
     stop_sign_poses = []
     stop_sign_count = 0
-    FRAME_THRESHOLD = 10  # number of undetected frames that need to pass to consider a detection as a new stop sign
+    FRAME_THRESHOLD = 20  # number of undetected frames that need to pass to consider a detection as a new stop sign
     undetected = 0  # number of consecutive frames where 0 stop signs were detected
 
     # test last function
@@ -286,11 +279,10 @@ def main(args):
             mask = np.zeros_like(vo.old_frame)
             mask = np.zeros_like(vo.current_frame)
 
-        vo.process_frame()
+        mask = vo.process_frame()
 
         # get the camera pose
         mono_coord = vo.get_mono_coordinates()
-
         traj_color = [0, 255, 0]
 
         # if its the first detection or number of frames without detections exceed a threshold, count a new stop sign
@@ -308,12 +300,13 @@ def main(args):
             undetected += 1
 
         # display the image
+        frame = cv.add(frame, mask)
         cv.imshow("frame", frame)
 
         # print(vo.get_mono_coordinates())
         print("x: {}, y: {}, z: {}".format(*[str(pt) for pt in mono_coord]))
         draw_x, draw_y, draw_z = [int(round(x)) for x in mono_coord]
-        traj = cv.circle(traj, (draw_x + 400, draw_z + 100), 1, traj_color, 4)
+        traj = cv.circle(traj, (draw_x + 400, draw_z + 300), 1, traj_color, 4)
 
         cv.imshow("trajectory", traj)
     else:
@@ -333,7 +326,7 @@ def main(args):
         for ss in locations:
             [draw_x, _, draw_z] = ss[0]
             traj = cv.circle(
-                traj, (int(draw_x) + 400, int(draw_z) + 100), 1, [255, 0, 0], 4
+                traj, (int(draw_x) + 400, int(draw_z) + 300), 1, [255, 0, 0], 4
             )
 
         # display the final image
